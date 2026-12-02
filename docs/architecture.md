@@ -34,6 +34,10 @@ added later counts nothing and nothing fails: the session under-reports, the
 one kind of wrong a spend meter must never be. What an app does with the
 total, such as the limit it sets, is the app's.
 
+A request is priced by the tier its own prompt falls in, so a model that bills
+a long prompt at a higher rate is costed at what was billed, and the ledger
+counts those requests beside the total. The limit acts on that billed figure.
+
 ## Four independent packages
 
 The secret, skill, reading and retry packages each do one job and stand apart

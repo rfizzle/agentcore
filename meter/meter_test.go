@@ -3,6 +3,7 @@ package meter
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 
@@ -297,4 +298,90 @@ func nearly(a, b float64) bool {
 		d = -d
 	}
 	return d < 1e-12
+}
+
+// tieredPrices has one model whose requests of 1000 prompt tokens and more are
+// billed at the long rates, whole request, and one with no tier.
+func tieredPrices() *pricing.Table {
+	return pricing.NewTable(map[string]pricing.ModelPricing{
+		"tiered": {
+			InputCostPerToken: 0.001, OutputCostPerToken: 0.002, CacheReadCostPerToken: 0.0001,
+			LongFrom:              1000,
+			LongInputCostPerToken: 0.002, LongOutputCostPerToken: 0.003, LongCacheReadCostPerToken: 0.0002,
+		},
+		"flat": {InputCostPerToken: 0.001, OutputCostPerToken: 0.002},
+	})
+}
+
+// recordTiered feeds four requests that cross the threshold mid-way: 600 and
+// 999 are standard, 1000 and 1500 (1200 of it cached) are long.
+func recordTiered(l *Ledger, model string) {
+	o := Origin{Source: SourceAgent}
+	l.Record(o, model, llm.Usage{PromptTokens: 600, CompletionTokens: 10})
+	l.Record(o, model, llm.Usage{PromptTokens: 999, CompletionTokens: 10})
+	l.Record(o, model, llm.Usage{PromptTokens: 1000, CompletionTokens: 10})
+	l.Record(o, model, llm.Usage{PromptTokens: 1500, CompletionTokens: 10, CachedTokens: 1200})
+}
+
+func TestLedger_BillsEachRequestByItsTier(t *testing.T) {
+	l := New(tieredPrices())
+	recordTiered(l, "tiered")
+	// 600*.001+10*.002 = 0.62; 999*.001+.02 = 1.019;
+	// 1000*.002+10*.003 = 2.03; 300*.002+1200*.0002+.03 = 0.87
+	want := 0.62 + 1.019 + 2.03 + 0.87
+	got := l.Total()
+	if math.Abs(got.Cost-want) > 1e-9 {
+		t.Fatalf("cost = %v, want the billed %v", got.Cost, want)
+	}
+	if got.Requests != 4 || got.LongContext != 2 {
+		t.Fatalf("requests = %d, long = %d; want 4 and 2", got.Requests, got.LongContext)
+	}
+	for _, rolled := range [][]Entry{l.Entries(), l.BySource(), l.ByOrigin(), l.ByModel()} {
+		if len(rolled) != 1 || rolled[0].LongContext != 2 || rolled[0].Requests != 4 {
+			t.Fatalf("roll-up = %+v, want one row counting 2 of 4", rolled)
+		}
+	}
+	if s := l.SourceTotal(SourceAgent); s.LongContext != 2 {
+		t.Fatalf("SourceTotal long = %d, want 2", s.LongContext)
+	}
+	sum := got.Plus(got)
+	if sum.LongContext != 4 {
+		t.Fatalf("Plus long = %d, want 4", sum.LongContext)
+	}
+	l.Reset()
+	if z := l.Total(); z.LongContext != 0 || z.Requests != 0 {
+		t.Fatalf("after Reset: %+v", z)
+	}
+}
+
+func TestLedger_UntieredModelCountsNoLongRequests(t *testing.T) {
+	l := New(tieredPrices())
+	recordTiered(l, "flat")
+	// 600+999+1000+1500 prompt tokens at .001 (no cache rate: input rate) plus 40 out at .002
+	want := 4099*0.001 + 40*0.002
+	got := l.Total()
+	if math.Abs(got.Cost-want) > 1e-9 || got.LongContext != 0 {
+		t.Fatalf("got %+v, want cost %v and no long requests", got, want)
+	}
+}
+
+// The flat total of the same four requests is under the cap and the billed one
+// is over it, so the gate trips only because it reads the billed figure.
+func TestLedger_CapActsOnTheBilledFigure(t *testing.T) {
+	// flat 4.179 against billed 4.539 (dollars): cap at 430 cents.
+	b := Budget{WarningCents: 400, CapCents: 430}
+	flat, billed := New(tieredPrices()), New(tieredPrices())
+	flat.SetBudget(b)
+	billed.SetBudget(b)
+	recordTiered(flat, "flat")
+	recordTiered(billed, "tiered")
+	if err := flat.AllowRequest(); err != nil {
+		t.Fatalf("flat total %v tripped the cap: %v", flat.Total().Cost, err)
+	}
+	if _, warned := flat.Warning(); !warned {
+		t.Fatalf("flat total %v should warn at 4.00", flat.Total().Cost)
+	}
+	if err := billed.AllowRequest(); err == nil {
+		t.Fatalf("billed total %v did not trip the cap", billed.Total().Cost)
+	}
 }
