@@ -67,6 +67,9 @@ type Entry struct {
 	Cost     float64
 	Priced   bool
 	Requests int
+	// LongContext is how many of Requests were billed at the model's
+	// long-context rates.
+	LongContext int
 }
 
 // Totals is a roll-up. Priced is false when the pricing table knew none of
@@ -79,6 +82,10 @@ type Totals struct {
 	Cost     float64
 	Priced   bool
 	Requests int
+	// LongContext is how many of Requests were billed at a model's
+	// long-context rates: each is priced whole at the higher rate, so a reader
+	// shows it beside Requests rather than as a share of Cost.
+	LongContext int
 	// Plan is the part of In and Out a plan paid for, which no price applies
 	// to: a reader pricing the remainder must leave it out.
 	Plan int64
@@ -90,13 +97,14 @@ type Totals struct {
 // the table knew, or is the cost a zero standing in for "no idea".
 func (t Totals) Plus(o Totals) Totals {
 	return Totals{
-		In:       t.In + o.In,
-		Out:      t.Out + o.Out,
-		Cached:   t.Cached + o.Cached,
-		Cost:     t.Cost + o.Cost,
-		Priced:   t.Priced || o.Priced,
-		Requests: t.Requests + o.Requests,
-		Plan:     t.Plan + o.Plan,
+		In:          t.In + o.In,
+		Out:         t.Out + o.Out,
+		Cached:      t.Cached + o.Cached,
+		Cost:        t.Cost + o.Cost,
+		Priced:      t.Priced || o.Priced,
+		Requests:    t.Requests + o.Requests,
+		LongContext: t.LongContext + o.LongContext,
+		Plan:        t.Plan + o.Plan,
 	}
 }
 
@@ -105,7 +113,7 @@ func (t *Totals) add(e Entry) {
 	if e.Provider == PlanProvider {
 		plan = e.In + e.Out
 	}
-	*t = t.Plus(Totals{In: e.In, Out: e.Out, Cached: e.Cached, Cost: e.Cost, Priced: e.Priced, Requests: e.Requests, Plan: plan})
+	*t = t.Plus(Totals{In: e.In, Out: e.Out, Cached: e.Cached, Cost: e.Cost, Priced: e.Priced, Requests: e.Requests, LongContext: e.LongContext, Plan: plan})
 }
 
 // Ledger is the session's spend, accumulated in first-use order. Sub-agents
@@ -266,9 +274,16 @@ func (l *Ledger) RecordOn(providerName string, o Origin, model string, u llm.Usa
 		// The input is charged in three parts, because that is how it is
 		// billed: what a session saves by caching its prompt has to show up
 		// here or the saving is invisible and the total is wrong.
-		if cost, found := l.prices.Price(model, in, out, cached, created); found {
-			e.Cost += cost
+		// The tier is chosen here, from this request's own prompt, which is
+		// why the cost is added up request by request and never re-priced
+		// from a total.
+		tk := pricing.Tokens{Input: in - cached - created, Cached: cached, Created: created, Output: out}
+		if inCost, outCost, tier, found := l.prices.PriceTokens(model, tk); found {
+			e.Cost += inCost + outCost
 			e.Priced = true
+			if tier == pricing.TierLong {
+				e.LongContext++
+			}
 		}
 	}
 	if l.budget.WarningCents > 0 && !l.warned {
@@ -376,6 +391,7 @@ func (l *Ledger) rollUp(key func(Entry) Entry) []Entry {
 		out[idx].Cost += e.Cost
 		out[idx].Priced = out[idx].Priced || e.Priced
 		out[idx].Requests += e.Requests
+		out[idx].LongContext += e.LongContext
 	}
 	return out
 }
