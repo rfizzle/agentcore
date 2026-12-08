@@ -632,3 +632,30 @@ func TestRecoverOverflowCorrectsTheWindowAndTrims(t *testing.T) {
 		t.Fatalf("notice = %q", n.Notice)
 	}
 }
+
+// A summary saved before the message gained its note opens with the prefix
+// alone, and a surface tells a summary from a typed line by that prefix, so
+// the prefix is pinned as the opening of both the old shape and the new.
+func TestCompactSummaryMessageOpensWithThePrefix(t *testing.T) {
+	const saved = "Summary of the conversation so far (earlier messages were compacted):\n\nwhat was said"
+	msg := CompactSummaryMessage("what was said")
+	tests := []struct {
+		name string
+		ok   bool
+	}{
+		{"a summary saved before the note still opens with the prefix", strings.HasPrefix(saved, CompactSummaryPrefix)},
+		{"a new summary opens with the prefix", strings.HasPrefix(msg, CompactSummaryPrefix)},
+		{"the prefix is one line", !strings.Contains(CompactSummaryPrefix, "\n")},
+		{"the note sits between the prefix and the summary", strings.Contains(msg, compactSummaryNote) &&
+			strings.Index(msg, compactSummaryNote) < strings.Index(msg, "what was said")},
+		{"the summary closes the message", strings.HasSuffix(msg, "\n\nwhat was said")},
+		{"the request still closes by asking for the summary alone", strings.HasSuffix(CompactInstruction, "Reply with only the summary text.")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !tt.ok {
+				t.Errorf("message %q", msg)
+			}
+		})
+	}
+}

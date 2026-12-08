@@ -43,6 +43,8 @@ const (
 // CompactInstruction is the final user message of a summary request.
 const CompactInstruction = "Summarize this conversation so it can be continued from the summary alone. " +
 	"Capture the user's goals, key facts and decisions, work completed, current state, and open tasks. " +
+	"List by path the files that were changed and the files that would need to be read again to continue, " +
+	"and any identifier needed to fetch an earlier tool result again. " +
 	"Reply with only the summary text."
 
 // CompactSummaryPrefix opens the message that carries a summary into the
@@ -50,6 +52,13 @@ const CompactInstruction = "Summarize this conversation so it can be continued f
 // resumed session seeds its input history from the user-role messages it
 // loads, and this is one of the few nobody typed.
 const CompactSummaryPrefix = "Summary of the conversation so far (earlier messages were compacted):"
+
+// compactSummaryNote follows the prefix and tells the model continuing from
+// the summary what it can no longer see. It is its own line, and not part of
+// the prefix, so a summary saved before the note existed still opens with
+// the prefix a surface matches.
+const compactSummaryNote = "File contents and tool results from before this point are no longer in view; " +
+	"read a file again before changing it."
 
 // CarryUnder is summary with what carry returns appended under it, the way
 // every rebuild puts state the conversation no longer holds in front of the
@@ -66,7 +75,7 @@ func CarryUnder(summary string, carry func() string) string {
 
 // CompactSummaryMessage is the user-role message that carries the summary.
 func CompactSummaryMessage(summary string) string {
-	return CompactSummaryPrefix + "\n\n" + summary
+	return CompactSummaryPrefix + "\n" + compactSummaryNote + "\n\n" + summary
 }
 
 // errCompactToolCall is a summary request answered with a tool call. It is a
