@@ -43,7 +43,8 @@ const retrySpread = 0.25
 
 const (
 	// minRetryWait floors a provider that asks for an implausibly short wait;
-	// maxRetryWait caps one that asks for an hour, because a wait longer than
+	// maxRetryWait is the longest wait sat out. A provider that asks for
+	// longer is not retried at all (Outlasts), because a wait longer than
 	// this is a decision for the user, not a countdown.
 	minRetryWait = time.Second
 	maxRetryWait = 60 * time.Second
@@ -147,13 +148,31 @@ func (b *Backoff) spread() float64 {
 	return b.jitter()
 }
 
+// MaxWait is the longest wait a retry sits out. A provider that names a
+// longer one is not retried at all: see Outlasts.
+const MaxWait = maxRetryWait
+
+// Outlasts reports whether a failure's provider named a wait longer than a
+// retry sits out. Such a failure is recoverable by its class and still not
+// retried: sleeping the cap, asking, and being told to wait the same hours
+// again spends the whole bound on a wait that was never going to be enough,
+// and the person learns of it minutes late. A driver reports the wait
+// instead, which is why this is asked in the open and not only inside Next.
+func Outlasts(f *failure.Failure) bool {
+	return f != nil && f.RetryAfter > maxRetryWait
+}
+
 // Next reports whether err earns another attempt and what that attempt is.
 // It is false for a failure waiting cannot fix — a rejected key, a request
-// that did not fit the window — and false once the bound is used up, which is
-// where the driver stops and reports the failure it has.
+// that did not fit the window — false for one whose provider named a wait
+// longer than any retry sits out, and false once the bound is used up, which
+// is where the driver stops and reports the failure it has.
 func (b *Backoff) Next(err error) (RetryNotice, bool) {
 	f, ok := failure.As(err)
 	if !ok || !f.Recoverable() {
+		return RetryNotice{}, false
+	}
+	if Outlasts(f) {
 		return RetryNotice{}, false
 	}
 	limit := b.bound()
