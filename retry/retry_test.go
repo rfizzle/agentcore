@@ -29,8 +29,8 @@ func TestBackoff_BelievesTheProviderThenDoubles(t *testing.T) {
 		t.Errorf("a named wait should be believed, got %v (ok=%v)", n.Wait, ok)
 	}
 	b.Reset()
-	if n, _ := b.Next(overloaded(2 * time.Hour)); n.Wait != maxRetryWait {
-		t.Errorf("an implausible wait is capped, got %v", n.Wait)
+	if n, ok := b.Next(overloaded(maxRetryWait)); !ok || n.Wait != maxRetryWait {
+		t.Errorf("a wait of the cap is sat out whole, got %v (ok=%v)", n.Wait, ok)
 	}
 	b.Reset()
 	if n, _ := b.Next(overloaded(time.Millisecond)); n.Wait != minRetryWait {
@@ -238,5 +238,32 @@ func TestBackoff_WritesEveryAttemptToTheLog(t *testing.T) {
 		if !strings.Contains(written, want) {
 			t.Errorf("the retry line does not say %s:\n%s", want, written)
 		}
+	}
+}
+
+// A provider that names a wait of hours is not asked again after a minute:
+// the bound would be spent on a wait that was never going to be enough.
+func TestBackoff_AWaitLongerThanTheCapIsNotRetried(t *testing.T) {
+	long := &failure.Failure{Class: failure.ClassRateLimit, Status: 429, RetryAfter: 3 * time.Hour}
+	if !long.Recoverable() || !Outlasts(long) {
+		t.Fatalf("a three-hour wait on a rate limit should be recoverable by class and outlast the cap")
+	}
+	b := &Backoff{}
+	if n, ok := b.Next(long); ok {
+		t.Fatalf("a wait of %s should not be retried, got %+v", long.RetryAfter, n)
+	}
+	if b.Attempt() != 0 {
+		t.Fatalf("a refused retry should spend no attempt, got %d", b.Attempt())
+	}
+
+	atCap := &failure.Failure{Class: failure.ClassRateLimit, Status: 429, RetryAfter: MaxWait}
+	if Outlasts(atCap) {
+		t.Fatal("a wait of exactly the cap is one a retry sits out")
+	}
+	if _, ok := (&Backoff{}).Next(atCap); !ok {
+		t.Fatal("a wait of exactly the cap should be retried")
+	}
+	if Outlasts(nil) {
+		t.Fatal("no failure outlasts nothing")
 	}
 }
